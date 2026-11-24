@@ -1,50 +1,90 @@
-# SurfaceGuard AI — Steel Defect Segmentation
+# SurfaceGuard AI — Steel Surface Defect Segmentation
 
-**Course:** Introduction to Deep Learning and Generative AI (BSDA2001P), T3 2026
-**Name:** Vatsal Gupta | **Roll number:** 23F3002118
+**Course:** Introduction to Deep Learning and Generative AI (BSDA2001P), IIT Madras BS, T3 2026  
+**Name:** Vatsal Gupta | **Roll Number:** 23F3002118  
+**W&B Project:** `23f3002118-t32026` | **Kaggle Notebook:** `dl-23f3002118-notebook-t3-2026`  
+**Final Report:** [View Project Report](reports/SurfaceGuard-AI-Report-23F3002118%20.pdf)
+
+---
 
 ## Problem
-Grayscale steel images (128 × 800). For every pixel, predict whether it belongs to any of 4 defect types
-(`defect_a`, `defect_b`, `defect_c`, `defect_d`). One pixel can have more than one defect, so the model
-outputs 4 separate masks (multi-label semantic segmentation). Masks are stored as run-length encoding (RLE).
 
-## Models
-| # | Model | Type | Validation score |
-|---|---|---|---|
-| 1 | My U-Net | built from scratch | 0.5814 |
-| 2 | U-Net + EfficientNet-B3, 2x input | pretrained (ImageNet) | 0.7105 |
-| 3 | FPN + EfficientNet-B3, 2x input | pretrained (ImageNet) | 0.7205 |
-| 4 | DefectNet (U-Net + EfficientNet-B3 + classification head), 3-fold ensemble | final model | 0.7361 |
+Data: Kaggle competition *SurfaceGuard AI: Industrial Surface Anomaly Segmentation*.
+
+There are 11,393 labelled and 3,000 test grayscale steel images (128 × 800). For each image and each of 4 defect classes (`defect_a` through `defect_d`), the task is to predict a segmentation mask stored as 1-based, column-major run-length encoding (RLE).
+
+One pixel can belong to several classes, making this a **multi-label semantic segmentation** problem with 4 sigmoid outputs.
+
+**Evaluation Metric:**
+
+\[
+0.70 \times \text{ForegroundDice}
++ 0.20 \times \text{FalsePositiveScore}
++ 0.10 \times \text{EmptyAccuracy}
+\]
+
+The implementation evaluates this as:
+
+\[
+0.7 \times \text{mean Dice}
++ 0.3 \times (1 - \text{false positive rate})
+\]
+
+Predicting nothing scores 0.30.
+
+**Dataset observations:**
+- 48.4% of images are clean.
+- 84.2% of image × class pairs are empty.
+- `defect_c` is the most common class (36.0% of images).
+- `defect_b` is rare (2.7%, 313 images).
+
+## Results
+
+| # | Model | Type | Validation Score | Mean Dice | False Positive Rate |
+|---|---|---|---:|---:|---:|
+| 1 | My U-Net | Built from scratch | 0.5814 | 0.449 | 11.0% |
+| 2 | U-Net + EfficientNet-B3, 2× input | Pretrained (ImageNet) | 0.7105 | — | — |
+| 3 | FPN + EfficientNet-B3, 2× input | Pretrained (ImageNet) | 0.7202 | 0.615 | 3.4% |
+| 4 | **DefectNet, 3-fold ensemble + flip TTA + tuned post-processing** | **Final model** | **0.7473** | **0.658** | **4.5%** |
+
+- Models 1–3 were compared on the same fixed 80/20 split (9,114 training / 2,279 validation images) for 20 epochs each.
+- Model 2 comes from the Milestone 3 comparison and is not part of the final report.
+- The score for Model 4 is out-of-fold on 6,837 images (folds 0–2). Post-processing was tuned on the same predictions, so the score is slightly optimistic.
+- Single-fold DefectNet scores: 0.7337 / 0.7367 / 0.7359 (see [`models/README.md`](models/README.md)).
 
 **Best Kaggle leaderboard score:** 0.72654
 
-## Main ideas
-- Loss: BCE + Dice (plus BCE on the "has defect" head for DefectNet)
-- Input upscaled 2x for the pretrained encoder, output resized back to 128 × 800
-- Oversampling of rare defects (WeightedRandomSampler)
-- AdamW + OneCycleLR, mixed precision, gradient clipping
-- Stratified 5-fold split (3 folds used), ensemble of fold models
-- Post-processing tuned on validation: threshold, minimum area and gate per defect type
-- All training runs tracked in Weights & Biases (project `23f3002118-t32026`)
+## Methodology
 
-## Repository structure
-```
-notebooks/   milestone notebooks and final_notebook.ipynb
-src/         utils.py (RLE, dataset, models, loss), train.py, inference.py
-reports/     milestone and final reports
-models/      where the trained weights are kept (weights are not in GitHub)
-```
+### Input Processing
+- The grayscale channel is repeated 3 times and normalized using ImageNet statistics.
+- Input images are upsampled 2× to 256 × 1600 for the pretrained encoder.
+- Model output is resized back to 128 × 800.
 
-## How to run (Kaggle, GPU)
-1. Attach the competition data and the weights dataset (see `models/README.md`).
-2. Train: `python src/train.py 0 1 2` (one fold takes about 3.7 hours on a P100).
-3. Predict: `python src/inference.py` → writes `submission.csv`.
+### Model Architecture
+- **DefectNet:** U-Net with an ImageNet-pretrained EfficientNet-B3 encoder.
+- Includes a classification head with dropout 0.2 to predict whether each defect class is present.
 
-Or open `notebooks/final_notebook.ipynb` and use **Save & Run All**.
+### Loss Function
+- Mask loss: 0.5 × BCE + 0.5 × Dice.
+- Presence classification loss: 0.2 × BCE.
 
-## Branches
-`main` holds the latest stable version. Each milestone has its own branch (`milestone-1` … `milestone-5`).
+### Training
+- Optimizer: AdamW (weight decay 1e-4).
+- Learning rate scheduler: OneCycleLR, peaking at 2e-4.
+- Mixed precision training (AMP).
+- Gradient clipping at 5.0.
+- 22 epochs.
 
-## Milestone completion record
-- Milestone 2 — Completed: 30 October 2026.
-- Milestone 3 — Completed: 6 November 2026.
+### Handling Class Imbalance
+`WeightedRandomSampler` with weight:
+
+`1 + 1·a + 3·b + 0.5·d`
+
+### Data Augmentation
+- Horizontal and vertical flips.
+- Brightness adjustment between 0.8 and 1.2.
+
+### Validation
+- Stratified 5-fold split based on each image's class combination.
+- Folds 0–2
